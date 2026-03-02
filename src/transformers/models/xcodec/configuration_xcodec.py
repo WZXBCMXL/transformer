@@ -14,13 +14,17 @@
 """Xcodec model configuration"""
 
 import math
+from dataclasses import dataclass
 
 import numpy as np
+from huggingface_hub.dataclasses import strict
 
 from ...configuration_utils import PreTrainedConfig
 from ..auto import CONFIG_MAPPING, AutoConfig
 
 
+@strict(accept_kwargs=True)
+@dataclass(repr=False)
 class XcodecConfig(PreTrainedConfig):
     r"""
     This is the configuration class to store the configuration of an [`XcodecModel`]. It is used to instantiate a
@@ -79,69 +83,49 @@ class XcodecConfig(PreTrainedConfig):
         "semantic_model_config": AutoConfig,
     }
 
-    _default_acoustic_model_config_kwargs = {
-        "encoder_hidden_size": 64,
-        # NOTE: original DAC uses [2, 4, 8, 8] `downsampling ratios`, namely reverse of `upsampling_ratios`
-        # (not sure if intentional by Xcodec but we keep it)
-        "downsampling_ratios": [8, 5, 4, 2],
-        "decoder_hidden_size": 1024,
-        "upsampling_ratios": [8, 5, 4, 2],
-        "hidden_size": 256,
-    }
+    target_bandwidths: list[float | int] | None = None
+    sample_rate: int = 16000
+    kernel_size: int = 3
+    channel_ratios: list[int] | tuple[int, ...] = (1, 1)
+    strides: list[int] | tuple[int, ...] = (1, 1)
+    block_dilations: list[int] | tuple[int, ...] = (1, 1)
+    unit_kernel_size: int = 3
+    codebook_size: int = 1024
+    codebook_dim: int | None = None
+    initializer_range: float = 0.02
+    acoustic_model_config: dict | PreTrainedConfig | None = None
+    semantic_model_config: dict | PreTrainedConfig | None = None
 
-    _default_semantic_model_config_kwargs = {}
-
-    def __init__(
-        self,
-        target_bandwidths: list[float] | None = None,
-        sample_rate: int = 16000,
-        kernel_size: int = 3,
-        channel_ratios: list[float] = [1, 1],
-        strides: list[int] = [1, 1],
-        block_dilations: list[int] = [1, 1],
-        unit_kernel_size: int = 3,
-        codebook_size: int = 1024,
-        codebook_dim: int | None = None,
-        initializer_range: float = 0.02,
-        acoustic_model_config=None,
-        semantic_model_config=None,
-        **kwargs,
-    ):
-        if isinstance(acoustic_model_config, dict):
-            acoustic_model_config["model_type"] = acoustic_model_config.get("model_type", "dac")
-            acoustic_model_config = CONFIG_MAPPING[acoustic_model_config["model_type"]](
-                **{**self._default_acoustic_model_config_kwargs, **acoustic_model_config}
+    def __post_init__(self, **kwargs):
+        if self.acoustic_model_config is None:
+            self.acoustic_model_config = CONFIG_MAPPING["dac"](
+                encoder_hidden_size=64,
+                # NOTE: original DAC uses [2, 4, 8, 8] `downsampling ratios`, namely reverse of `upsampling_ratios`
+                # (not sure if intentional by Xcodec but we keep it)
+                downsampling_ratios=[8, 5, 4, 2],
+                decoder_hidden_size=1024,
+                upsampling_ratios=[8, 5, 4, 2],
+                hidden_size=256,
             )
-        elif acoustic_model_config is None:
-            acoustic_model_config = CONFIG_MAPPING["dac"](**self._default_acoustic_model_config_kwargs)
-        self.acoustic_model_config = acoustic_model_config
-
-        if isinstance(semantic_model_config, dict):
-            semantic_model_config["model_type"] = semantic_model_config.get("model_type", "hubert")
-            semantic_model_config = CONFIG_MAPPING[semantic_model_config["model_type"]](
-                **{**self._default_semantic_model_config_kwargs, **semantic_model_config}
+        elif isinstance(self.acoustic_model_config, dict):
+            self.acoustic_model_config["model_type"] = self.acoustic_model_config.get("model_type", "dac")
+            self.acoustic_model_config = CONFIG_MAPPING[self.acoustic_model_config["model_type"]](
+                **{**self._default_acoustic_model_config_kwargs, **self.acoustic_model_config}
             )
-        elif semantic_model_config is None:
-            semantic_model_config = CONFIG_MAPPING["hubert"](**self._default_semantic_model_config_kwargs)
-        self.semantic_model_config = semantic_model_config
 
-        if target_bandwidths is None:
-            target_bandwidths = [0.5, 1, 1.5, 2, 4]
+        if self.semantic_model_config is None:
+            self.semantic_model_config = CONFIG_MAPPING["hubert"]()
+        elif isinstance(self.semantic_model_config, dict):
+            self.semantic_model_config["model_type"] = self.semantic_model_config.get("model_type", "hubert")
+            self.semantic_model_config = CONFIG_MAPPING[self.semantic_model_config["model_type"]](
+                **{**self._default_semantic_model_config_kwargs, **self.semantic_model_config}
+            )
 
-        self.target_bandwidths = target_bandwidths
-        self.sample_rate = sample_rate
-        self.kernel_size = kernel_size
-        self.channel_ratios = channel_ratios
-        self.strides = strides
-        self.block_dilations = block_dilations
-        self.unit_kernel_size = unit_kernel_size
-        self.codebook_size = codebook_size
-        self.initializer_range = initializer_range
-        if codebook_dim is None:
-            codebook_dim = self.acoustic_model_config.hidden_size + self.semantic_model_config.hidden_size
-        self.codebook_dim = codebook_dim
+        self.target_bandwidths = self.target_bandwidths or [0.5, 1, 1.5, 2, 4]
+        if self.codebook_dim is None:
+            self.codebook_dim = self.acoustic_model_config.hidden_size + self.semantic_model_config.hidden_size
 
-        super().__init__(**kwargs)
+        super().__post_init__(**kwargs)
 
     @property
     def frame_rate(self) -> int:
