@@ -15,6 +15,7 @@ import importlib.metadata
 import os
 import re
 from collections.abc import Callable
+from contextlib import contextmanager
 from types import ModuleType
 
 from packaging import version as pkg_version
@@ -297,7 +298,7 @@ def is_kernel(attn_implementation: str | None) -> bool:
 
 
 def load_and_register_attn_kernel(
-    attn_implementation: str, attention_wrapper: Callable | None = None
+    attn_implementation: str, attention_wrapper: Callable | None = None, load_kernels_from_hub: bool = False
 ) -> ModuleType | None:
     """
     Load and register the kernel associated to `attn_implementation`.
@@ -308,6 +309,9 @@ def load_and_register_attn_kernel(
             have a wrapper around the `flash_attn_var_len` call, and the same goes for `sdpa` and `eager`.
             They just prepare the arguments properly. This is mostly used for continious batching, where we
             want the `paged` wrapper, which calls the paged cache.
+        load_kernels_from_hub (`bool`, optional):
+            Whether to load kernels from unverified hub repos, if `attn_implementation` is a custom kernel outside
+            of the `kernels-community` hub repository.
     """
     from ..masking_utils import ALL_MASK_ATTENTION_FUNCTIONS
     from ..modeling_utils import ALL_ATTENTION_FUNCTIONS
@@ -336,7 +340,7 @@ def load_and_register_attn_kernel(
 
     # Load the kernel from hub
     try:
-        kernel = get_kernel(repo_id, revision=rev)
+        kernel = get_kernel(repo_id, revision=rev, load_kernels_from_hub=load_kernels_from_hub)
     except Exception as e:
         raise ValueError(f"An error occurred while trying to load from '{repo_id}': {e}.")
     # correctly wrap the kernel
@@ -401,18 +405,30 @@ def lazy_load_kernel(kernel_name: str, mapping: dict[str, ModuleType | None] = _
     return mapping[kernel_name]
 
 
-def get_kernel(kernel_name: str, revision: str | None = None, version: int | str | None = None) -> ModuleType:
+def get_kernel(
+    kernel_name: str,
+    revision: str | None = None,
+    version: int | str | None = None,
+    load_kernels_from_hub: bool = False,
+) -> ModuleType:
     from .. import __version__
 
-    user_agent = {"framework": "transformers", "version": __version__, "repo_id": kernel_name}
-    if _kernels_available:
-        kernels_version = importlib.metadata.version("kernels")
-        if pkg_version.parse(kernels_version) >= pkg_version.parse("0.10.4"):
-            return get_kernel_hub(kernel_name, revision=revision, version=version, user_agent=user_agent)
-        else:
-            return get_kernel_hub(kernel_name, revision=revision, version=version)
-    else:
+    if not _kernels_available:
         raise ImportError("kernels is not installed, please install it with `pip install kernels`")
+
+    repo_parent = kernel_name.split("/")[0]
+    # all `kernels-community` repos are trusted by default!
+    if repo_parent != "kernels-community" and not load_kernels_from_hub:
+        raise ValueError(
+            "You need to specify `load_kernels_from_hub=True` to use kernels outside of the `kernels-community` repository"
+        )
+
+    user_agent = {"framework": "transformers", "version": __version__, "repo_id": kernel_name}
+    kernels_version = importlib.metadata.version("kernels")
+    if pkg_version.parse(kernels_version) >= pkg_version.parse("0.10.4"):
+        return get_kernel_hub(kernel_name, revision=revision, version=version, user_agent=user_agent)
+    else:
+        return get_kernel_hub(kernel_name, revision=revision, version=version)
 
 
 def use_kernelized_func(module_names: list[Callable] | Callable):
@@ -439,6 +455,27 @@ def use_kernelized_func(module_names: list[Callable] | Callable):
         return cls
 
     return decorator
+
+
+# Whether to allow hub kernels coming from untrusted repos, i.e. repos outside `kernels-community`
+ALLOW_HUB_KERNELS = False
+
+
+@contextmanager
+def allow_hub_kernels():
+    """
+    Context manager used to adjust the value of the global `ALLOW_HUB_KERNELS`. This is needed, as this argument
+    cannot be forwarded directly to the `__init__` of the models, where we set the attention implementation.
+    """
+    global ALLOW_HUB_KERNELS
+
+    try:
+        ALLOW_HUB_KERNELS = True
+
+        yield
+    finally:
+        # Set back the original
+        ALLOW_HUB_KERNELS = False
 
 
 __all__ = [
